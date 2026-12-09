@@ -191,7 +191,13 @@ export function createIntake({ junctura, appId, lookupReferral, now = () => new 
         let task = await find(result);
         if (taskStep(task) === RECEIVE) {
           await complete(task, "chuyen-vien");
-          task = await find(result);
+          // Core applies completions through its outbox; the transfer step can appear a moment later.
+          task = undefined;
+          for (let i = 0; i < 10 && taskStep(task ?? {}) !== TRANSFER; i++) {
+            if (i) await delay(200);
+            try { task = await find(result); } catch (error) { if (error?.status !== 404) throw error; }
+          }
+          if (!task) throw notFound();
         }
         if (taskStep(task) !== TRANSFER) throw notFound();
         const { taskId, executionId } = task;
