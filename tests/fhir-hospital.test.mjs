@@ -40,7 +40,7 @@ function coreFixture() {
   const sdk = {
     workflowDefinitions: async () => ({ items: [{ id: "queue-definition", key: WORKFLOW_KEY }] }),
     startWorkflow: async (definitionId, input, id) => {
-      const flow = { id, definitionId, input, status: "running", stepKey: "waiting" };
+      const flow = { id, definitionId, input, status: "running", stepKey: "waiting", variables: {} };
       flows.set(id, flow);
       return flow;
     },
@@ -60,21 +60,26 @@ function coreFixture() {
       const [, , api, name, id] = url.pathname.split("/");
       if (api === "workflows" && name === "executions") {
         const flow = flows.get(id);
-        if (!options.method) return response(flow);
-        if (keys.has(options.idempotencyKey)) return response(flow);
+        // Like Core: an execution is { id, definitionId, status, input }; completion variables stay inside.
+        const view = () => ({ id: flow.id, definitionId: flow.definitionId, status: flow.status, input: flow.input, dueAt: null });
+        if (!options.method) return response(view());
+        if (keys.has(options.idempotencyKey)) return response(view());
         keys.add(options.idempotencyKey);
         const data = options.json;
+        // Core accepts only taskId/variables/records/output on completion.
+        assert.ok(Object.keys(data).every(key => ["taskId", "variables", "records", "output"].includes(key)));
         assert.equal(data.taskId, flow.id + flow.stepKey);
-        completions.push({ id, ...data });
-        if (flow.stepKey === "waiting" || data.decision === "tra-lai") flow.status = "completed";
-        else if (data.decision === "nhan") flow.stepKey = "kham-va-chi-dinh";
-        else if (data.decision === "chuyen-vien") flow.stepKey = "chuyen-vien-b";
+        const { decision } = data.variables ?? {};
+        completions.push({ id, taskId: data.taskId, ...data.variables });
+        Object.assign(flow.variables, data.variables);
+        if (flow.stepKey === "waiting" || decision === "tra-lai") flow.status = "completed";
+        else if (decision === "nhan") flow.stepKey = "kham-va-chi-dinh";
+        else if (decision === "chuyen-vien") flow.stepKey = "chuyen-vien-b";
         else {
           assert.equal(flow.stepKey, "chuyen-vien-b");
-          Object.assign(flow.variables, data.variables);
           flow.stepKey = "tiep-nhan-a";
         }
-        return response(flow);
+        return response(view());
       }
       assert.equal(api, "data");
       const rows = collection(name);
@@ -126,8 +131,7 @@ test("Bình chỉ được nhận sau khi đối chiếu và xác nhận đượ
   const request = entriesFor(transfer, "ServiceRequest")[0];
   const root = { ...request, id: "CT-BINH-CHUYEN-TUYEN", performer: [ref("Organization", HOSPITAL_A)] };
   delete root.basedOn;
-  core.open("binh", HOSPITAL_B, "tiep-nhan-b", root);
-  core.flows.get("binh").variables.transferId = transferId;
+  core.open("binh", HOSPITAL_A, "tiep-nhan-b", root);
   const clinicAllergies = structuredClone(allergies);
   const [patient] = entriesFor(transfer, "Patient");
   for (const resource of clinicAllergies.entry.map(entry => entry.resource)) {
@@ -147,9 +151,30 @@ test("Bình chỉ được nhận sau khi đối chiếu và xác nhận đượ
   assert.equal(core.collection("hospital_b_admissions_v1").size, 0);
   assert.equal((await admissions.admit({ ...input, transferReviewed: true }, actor)).created, true);
   assert.deepEqual(core.completions[0], {
-    id: "binh", taskId: "binhtiep-nhan-b", decision: "nhan", variables: { reviewedTransferId: request.id },
+    id: "binh", taskId: "binhtiep-nhan-b", decision: "nhan", reviewedTransferId: request.id,
   });
   assert.deepEqual(await intake.transferContext(input), { rootId: root.id, rootRequest: root, alreadyAccepted: true });
+});
+
+test("phiếu chuyển viện từ A được nhận theo người bệnh khi Core không trả variables", async () => {
+  const { input: { transferId }, output: transfer } = example("transfer-summary");
+  const core = coreFixture();
+  core.flows.clear();
+  const root = { ...entriesFor(transfer, "ServiceRequest")[0], id: "CT-BINH-CHUYEN-TUYEN", performer: [ref("Organization", HOSPITAL_A)] };
+  delete root.basedOn;
+  // As on Core: the clinic input still names hospital A; A's completion variables are not readable.
+  core.open("binh", HOSPITAL_A, "tiep-nhan-b", root);
+  core.flows.get("binh").variables = { donViNhan: HOSPITAL_B, transferId };
+  const intake = createIntake({ junctura: core.sdk, appId, lookupReferral: async () => assert.fail("not called"), now });
+  const context = await intake.transferContext({ patientSubject: subject, referralId: transferId });
+  assert.deepEqual(context, { rootId: root.id, rootRequest: root });
+  // The clinic's own code is not this hospital's referral: it stays a direct lookup, refused later as wrong_destination.
+  assert.equal(await intake.transferContext({ patientSubject: subject, referralId: root.id }), undefined);
+  // Another patient never reaches this case.
+  assert.equal(await intake.transferContext({ patientSubject: randomUUID(), referralId: transferId }), undefined);
+  // Two transfers waiting for one patient cannot be told apart by patient alone.
+  core.open("binh-2", HOSPITAL_A, "tiep-nhan-b", { ...root, id: "CT-BINH-LAN-HAI" });
+  await assert.rejects(intake.transferContext({ patientSubject: subject, referralId: transferId }), { status: 404, code: "referral_not_found" });
 });
 
 test("trả lại cần lý do và chỉ tác động bước nhận của Bệnh viện B", async () => {
@@ -168,7 +193,7 @@ test("chuyển viện trên cùng execution, xuất transfer-summary và chặn 
   await assert.rejects(f.intake.decide({ ...input, destination: HOSPITAL_B }), { status: 400 });
   const { transferId } = await f.intake.decide(input);
   assert.deepEqual(f.completions.map(item => [item.id, item.decision]), [["referral", "chuyen-vien"], ["referral", "qua-tai"]]);
-  assert.deepEqual(f.completions[1].variables, { donViNhan: HOSPITAL_A, transferId });
+  assert.deepEqual(f.completions[1], { id: "referral", taskId: "referralchuyen-vien-b", decision: "qua-tai", donViNhan: HOSPITAL_A, transferId });
   assert.equal(f.flows.get("referral").stepKey, "tiep-nhan-a");
   const summary = await f.intake.summary(subject, transferId);
   assert.deepEqual(validateValue(getContract("transfer-summary").outputSchema, summary), []);

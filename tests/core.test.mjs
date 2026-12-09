@@ -71,7 +71,8 @@ test("user data and workflow execution calls use the exchanged 0.3 bearer", asyn
   const data = calls.filter(call => call.path.startsWith("/v2/data/") && call.headers.get("authorization") === "Bearer delegated-token");
   assert.equal(data.length, 2);
   assert.equal(data.at(-1).headers.get("idempotency-key"), key);
-  assert.equal(calls.find(call => call.path === "/v1/workflows/executions/exec-1").headers.get("authorization"), "Bearer delegated-token");
+  // Core 0.3 reads a workflow execution with the signed-in login, like the task inbox.
+  assert.equal(calls.find(call => call.path === "/v1/workflows/executions/exec-1").headers.get("authorization"), "Bearer login-token");
   assert.equal(calls.find(call => call.path === "/v1/workflows/tasks").headers.get("authorization"), "Bearer login-token");
   assert.equal(calls.at(-1).headers.get("authorization"), "Bearer service-token");
 });

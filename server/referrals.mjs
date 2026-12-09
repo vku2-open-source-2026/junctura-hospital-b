@@ -89,7 +89,11 @@ export function createReferralLookup({ junctura, providerAppId, transferProvider
       const from = organization(current.requester);
       const to = organization(current.performer?.[0]);
       chain.unshift({ id: current.id, from, to, reason: reasonText(current) });
-      if (!current.basedOn?.length) return chain;
+      if (!current.basedOn?.length) {
+        // The waiting case was picked by patient; only a chain that ends at its own referral proves it is this transfer.
+        if (current.id !== rootId) throw new ReferralError(404, "referral_not_found");
+        return chain;
+      }
       const parent = current.basedOn[0].reference?.match(/^ServiceRequest\/([A-Za-z0-9.-]{1,64})$/)?.[1];
       if (!parent || current.basedOn.length !== 1 || seen.has(parent)) throw new ReferralError(502, "invalid_referral_output");
       if (parent === rootId && rootRequest) {
