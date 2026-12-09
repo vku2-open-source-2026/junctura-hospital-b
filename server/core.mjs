@@ -30,6 +30,7 @@ const workflowRoute = (pathname, method) => pathname === "/v1/workflows/executio
 // 0.3 keeps workflow task inbox/claim/complete and definitions on the signed-in
 // login or the enrolled backend, never on the short-lived delegated bearer.
 const loginRoute = (pathname, method) => /^\/v1\/workflows\/tasks(?:\/|$)/.test(pathname) ||
+  (method === "GET" && /^\/v1\/workflows\/executions\/[^/]+$/.test(pathname)) ||
   (method === "POST" && /^\/v1\/workflows\/executions\/[^/]+\/complete$/.test(pathname));
 
 function claims(token) {
