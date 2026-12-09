@@ -57,6 +57,10 @@ export function createIntake({ junctura, appId, lookupReferral, now = () => new 
     } while (cursor);
     return items;
   }
+  // Core returns an execution as { id, definitionId, status, input, dueAt }: completion variables are
+  // never read back. Only this hospital's steps are listed, so a running task here is ours. Its input is
+  // the clinic's original referral: when that names this hospital it is a direct referral, otherwise
+  // the case reached us as a transfer whose id lives only in the sender's transfer-summary.
   async function waiting() {
     const tasksById = new Map();
     for (const task of await tasks()) tasksById.set(task.executionId, task);
@@ -65,38 +69,50 @@ export function createIntake({ junctura, appId, lookupReferral, now = () => new 
     for (let i = 0; i < pending.length; i += 5) {
       result.push(...await Promise.all(pending.slice(i, i + 5).map(async task => {
         const flow = await json(executionPath(task.executionId));
-        return { task, flow, referralId: flow.variables?.transferId ?? referralIdOf(flow.input) };
+        const rootId = referralIdOf(flow?.input);
+        const known = flow?.variables?.transferId;
+        const direct = !known && flow?.input?.donViNhan === HOSPITAL_B;
+        return { task, flow, rootId, subject: flow?.input?.patientSubject ?? flow?.input?.dataSubject,
+          referralId: known ?? (direct ? rootId : undefined), transfer: !direct };
       })));
     }
-    return result.filter(({ flow, referralId }) => flow.status === "running" &&
-      typeof referralId === "string" &&
-      (flow.variables?.donViNhan ?? flow.input?.donViNhan) === HOSPITAL_B);
+    return result.filter(({ flow, rootId }) => flow?.status === "running" && typeof rootId === "string");
   }
-  async function matching({ referralId, patientSubject }, patientId) {
-    const matches = (await waiting()).filter(row =>
-      row.referralId === referralId &&
-      (!row.flow.input.patientSubject || row.flow.input.patientSubject === patientSubject) &&
+  // A transfer is matched by patient: the one case of this patient waiting here as a transfer whose
+  // original referral is not the code typed in. The caller must still prove the transfer-summary chain
+  // leads back to `rootId` before trusting it (see referrals.mjs `history`).
+  async function matching({ referralId, patientSubject }, patientId, rootHint) {
+    const own = (await waiting()).filter(row =>
+      (!row.subject || row.subject === patientSubject) &&
       (!patientId || !row.flow.input.ma_benh_nhan || row.flow.input.ma_benh_nhan === patientId));
+    let matches = own.filter(row => row.referralId === referralId);
+    if (!matches.length) {
+      matches = own.filter(row => row.transfer && row.referralId === undefined && row.subject === patientSubject &&
+        row.rootId !== referralId && (!rootHint || row.rootId === rootHint));
+    }
     if (matches.length > 1) throw notFound();
     return matches[0];
   }
   async function find(result) {
     const [patient] = entriesFor(result.bundle, "Patient");
-    const match = await matching(result, patient.id);
+    const match = await matching(result, patient.id, result.transferHistory?.[0]?.id);
     if (!match) throw notFound();
     return match.task;
   }
   async function complete(task, decision, fields = {}) {
     const idempotencyKey = admissionKey(appId, task.taskId, decision);
     try {
+      // Core accepts only taskId/variables/records/output; decision and reason travel as variables.
+      const variables = Object.fromEntries(Object.entries({ decision, ...fields })
+        .filter(([, value]) => typeof value === "string" && value.length > 0));
       await json(`${executionPath(task.executionId)}/complete`,
-        { method: "POST", json: { taskId: task.taskId, decision, ...(fields.reason ? { reason: fields.reason } : {}),
-          ...(Object.keys(fields).some(key => key !== "reason") ? { variables: fields } : {}) }, idempotencyKey });
+        { method: "POST", json: { taskId: task.taskId, variables }, idempotencyKey });
     } catch (error) {
       if (error.code !== "task_already_completed") throw error;
+      // Core does not return variables; when it does, a different earlier decision is still a conflict.
       const flow = await json(executionPath(task.executionId));
-      if (flow.variables?.decision !== decision ||
-          Object.entries(fields).some(([key, value]) => flow.variables?.[key] !== value)) throw error;
+      if (flow.variables && (flow.variables.decision !== decision ||
+          Object.entries(fields).some(([key, value]) => flow.variables[key] !== value))) throw error;
     }
     for (let i = 0; i < 10; i++) {
       if (!(await tasks()).some(item => item.taskId === task.taskId)) return;
@@ -116,8 +132,8 @@ export function createIntake({ junctura, appId, lookupReferral, now = () => new 
         if (error?.code === "invalid_query" || error?.code === "not_found") return undefined;
         throw error;
       });
-      if (match?.flow.variables?.transferId === input.referralId) {
-        return { rootId: referralIdOf(match.flow.input), rootRequest: match.flow.input.serviceRequest };
+      if (match?.transfer) {
+        return { rootId: match.rootId, rootRequest: match.flow.input.serviceRequest };
       }
       if (match) return;
       const operationId = admissionKey(appId, input.patientSubject, input.referralId);
@@ -189,7 +205,13 @@ export function createIntake({ junctura, appId, lookupReferral, now = () => new 
         let task = await find(result);
         if (taskStep(task) === RECEIVE) {
           await complete(task, "chuyen-vien");
-          task = await find(result);
+          // Core applies completions through its outbox; the transfer step can appear a moment later.
+          task = undefined;
+          for (let i = 0; i < 10 && taskStep(task ?? {}) !== TRANSFER; i++) {
+            if (i) await delay(200);
+            try { task = await find(result); } catch (error) { if (error?.status !== 404) throw error; }
+          }
+          if (!task) throw notFound();
         }
         if (taskStep(task) !== TRANSFER) throw notFound();
         const { taskId, executionId } = task;

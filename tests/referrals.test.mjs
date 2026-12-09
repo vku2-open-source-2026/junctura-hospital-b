@@ -134,3 +134,30 @@ test("dựng lịch sử của Bình từ basedOn và lấy dị ứng riêng t�
     { payload: { referralId: priorId }, context: { purpose: "referral_intake", dataSubject: subject } },
   ]);
 });
+
+test("chuỗi basedOn không về đúng phiếu gốc của ca đang chờ thì không nhận", async () => {
+  const peer = "44444444-4444-4444-8444-444444444444";
+  const transfer = JSON.parse(readFileSync(new URL("../node_modules/@junctura/health-contracts/examples/transfer-summary.json", import.meta.url)));
+  const [patient] = transfer.output.entry.map(({ resource }) => resource).filter(({ resourceType }) => resourceType === "Patient");
+  const other = { resourceType: "Bundle", type: "collection", entry: [
+    { resource: patient },
+    { resource: { resourceType: "ServiceRequest", id: "CT-BINH-CHUYEN-TUYEN", status: "completed", intent: "order",
+      subject: { reference: `Patient/${patient.id}` }, performer: [{ reference: "Organization/benh-vien-a" }] } },
+  ] };
+  const peerManifest = buildManifest("transfer-summary", peer);
+  const peerItem = { ...item, providerAppId: peer, capabilityId: peerManifest.capabilityId,
+    digest: `sha256:${createHash("sha256").update(canonical(peerManifest)).digest("hex")}` };
+  const lookup = createReferralLookup({ providerAppId, transferProviderAppId: peer,
+    // The case waiting here came from another clinic referral than the one this transfer is based on.
+    transferContext: async () => ({ rootId: "CT-KHAC" }),
+    localTransfer: async () => other,
+    lookupAllergies: async () => ({ bundle: { entry: [{ resource: { resourceType: "Patient", id: patient.id } }] } }),
+    junctura: {
+      discover: async () => ({ items: [item, peerItem] }),
+      execute: async () => ({ executionId }),
+      waitForExecution: async () => ({ state: "succeeded", output: transfer.output }),
+    },
+  });
+  await assert.rejects(lookup({ patientSubject: subject, referralId: transfer.input.transferId }),
+    { status: 404, code: "referral_not_found" });
+});

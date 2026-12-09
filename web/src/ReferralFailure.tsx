@@ -11,6 +11,7 @@ export function ReferralFailure({ code }: { code: string }) {
   if (code === "sign_in_required" || code === "invalid_token") return <PermissionState title="Phiên đăng nhập đã hết hạn">Đăng xuất rồi đăng nhập lại qua Junctura để tiếp tục.</PermissionState>;
   const message = code === "referral_timeout" ? "Tra cứu quá thời gian chờ. Kiểm tra kết nối trước khi bấm tra cứu lại."
     : code === "invalid_lookup" ? "Kiểm tra mã người bệnh và mã phiếu rồi tra cứu lại."
+    : code === "referral_not_found" ? "Không có phiếu nào đang chờ Bệnh viện B khớp mã người bệnh và mã phiếu này. Với phiếu chuyển viện, dùng mã phiếu do bệnh viện chuyển cấp."
     : code === "invalid_referral_output" ? "Phiếu trả về không đúng hợp đồng. Liên hệ đơn vị chuyển tuyến để kiểm tra."
     : code === "referral_provider_failed" ? "Không lấy được phiếu từ trạm. Kiểm tra đúng mã người bệnh, mã phiếu và kết nối với đơn vị chuyển tuyến."
     : "Kiểm tra kết nối Junctura và cấu hình nhà cung cấp, sau đó bấm tra cứu lại.";
