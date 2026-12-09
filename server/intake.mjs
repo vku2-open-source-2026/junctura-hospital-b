@@ -110,9 +110,12 @@ export function createIntake({ junctura, appId, lookupReferral, now = () => new 
     if (!Array.isArray(page.items) || page.items.length > 1) throw unavailable();
     return page.items[0];
   }
-  return {
-    transferContext: async input => {
-      const match = await matching(input);
+  async function transferContextOf(input) {
+      // Without the transfer workflow installed there is no transfer collection: a direct referral still works.
+      const match = await matching(input).catch(error => {
+        if (error?.code === "invalid_query" || error?.code === "not_found") return undefined;
+        throw error;
+      });
       if (match?.flow.variables?.transferId === input.referralId) {
         return { rootId: referralIdOf(match.flow.input), rootRequest: match.flow.input.serviceRequest };
       }
@@ -127,7 +130,12 @@ export function createIntake({ junctura, appId, lookupReferral, now = () => new 
         .some(request => request.id === input.referralId && request.basedOn?.length)) return;
       const flow = await json(executionPath(data.referralTask.executionId));
       return { rootId: referralIdOf(flow.input), rootRequest: flow.input.serviceRequest, alreadyAccepted: true };
-    },
+  }
+  return {
+    transferContext: async input => transferContextOf(input).catch(error => {
+      if (error?.code === "invalid_query" || error?.code === "not_found") return undefined;
+      throw error;
+    }),
     receiveTask: async result => {
       const task = await find(result);
       if (taskStep(task) !== RECEIVE) throw new AdmissionError(409, "admission_status_conflict");
