@@ -1,0 +1,47 @@
+# SPDX-FileCopyrightText: 2026 Junctura Contributors
+# SPDX-License-Identifier: Apache-2.0
+# Optional local provider only. No host ports, private PKI verification, data stays in Core.
+name: hospital-b-prescription-demo
+services:
+  hospital-b-provider:
+    image: junctura-core:local
+    working_dir: /hospital-b
+    command: ["node", "scripts/provider-container.mjs"]
+    env_file:
+      - ${JUNCTURA_HEALTH_DIR:-../junctura-health}/.junctura/demo/junctura-hospital-b.env
+    environment:
+      JUNCTURA_URL: http://127.0.0.1:8080
+      JUNCTURA_HEALTH_DIR: /health
+      JUNCTURA_PHARMACY_APP_ID: ${JUNCTURA_PHARMACY_APP_ID:?Use npm run demo:provider:up}
+      JUNCTURA_INSURANCE_APP_ID: ${JUNCTURA_INSURANCE_APP_ID:?Use npm run demo:provider:up}
+      HOSPITAL_B_PROVIDER_TLS_CERT: /pki/hospital-b.provider.internal.crt
+      HOSPITAL_B_PROVIDER_TLS_KEY: /pki/hospital-b.provider.internal.key
+      HOSPITAL_B_PROVIDER_BIND: 0.0.0.0
+      HOSPITAL_B_PROVIDER_PORT: 8447
+    volumes:
+      - ./server:/hospital-b/server:ro
+      - ./node_modules:/hospital-b/node_modules:ro
+      - ./scripts/provider-container.mjs:/hospital-b/scripts/provider-container.mjs:ro
+      - ${JUNCTURA_HEALTH_DIR:-../junctura-health}/seed:/health/seed:ro
+      - ${JUNCTURA_DXOS_DIR:-../junctura-dxos}/.junctura/pki/hospital-b.provider.internal.crt:/pki/hospital-b.provider.internal.crt:ro
+      - ${JUNCTURA_DXOS_DIR:-../junctura-dxos}/.junctura/pki/hospital-b.provider.internal.key:/pki/hospital-b.provider.internal.key:ro
+      - ${JUNCTURA_DXOS_DIR:-../junctura-dxos}/.junctura/pki/ca.crt:/pki/ca.crt:ro
+    networks:
+      edge: {}
+      providers:
+        aliases: [hospital-b.provider.internal]
+    healthcheck:
+      test: ["CMD", "node", "--input-type=module", "-e", "import https from 'node:https'; import fs from 'node:fs'; const r=https.get('https://hospital-b.provider.internal:8447/capabilities/prescription-verify',{ca:fs.readFileSync('/pki/ca.crt'),timeout:2000},s=>{s.resume();process.exit(s.statusCode===405?0:1);}); r.on('error',()=>process.exit(1)); r.on('timeout',()=>{r.destroy();process.exit(1);});"]
+      interval: 10s
+      timeout: 4s
+      retries: 6
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+networks:
+  edge:
+    external: true
+    name: ${JUNCTURA_EDGE_NETWORK:-junctura_edge}
+  providers:
+    external: true
+    name: ${JUNCTURA_PROVIDERS_NETWORK:-junctura_providers}

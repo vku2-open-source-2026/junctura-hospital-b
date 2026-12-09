@@ -1,0 +1,23 @@
+# SPDX-FileCopyrightText: 2026 Junctura Contributors
+# SPDX-License-Identifier: Apache-2.0
+
+node_modules
+web/node_modules
+dist
+web/dist
+.git
+.github
+.env
+.env.*
+.junctura
+.junctura-health
+tests
+docs
+workflows
+coverage
+release
+data
+*.db
+*.db-wal
+*.db-shm
+*.tgz

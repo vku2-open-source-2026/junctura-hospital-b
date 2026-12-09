@@ -1,0 +1,17 @@
+[
+  {
+    "id": "amoxicillin",
+    "name": "Amoxicillin",
+    "group": "penicillin"
+  },
+  {
+    "id": "aspirin",
+    "name": "Aspirin",
+    "group": "salicylate"
+  },
+  {
+    "id": "salbutamol",
+    "name": "Salbutamol dạng hít",
+    "group": "beta-2-agonist"
+  }
+]
