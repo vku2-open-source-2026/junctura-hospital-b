@@ -89,9 +89,11 @@ export function createIntake({ junctura, appId, lookupReferral, now = () => new 
   async function complete(task, decision, fields = {}) {
     const idempotencyKey = admissionKey(appId, task.taskId, decision);
     try {
+      // Core accepts only taskId/variables/records/output; decision and reason travel as variables.
+      const variables = Object.fromEntries(Object.entries({ decision, ...fields })
+        .filter(([, value]) => typeof value === "string" && value.length > 0));
       await json(`${executionPath(task.executionId)}/complete`,
-        { method: "POST", json: { taskId: task.taskId, decision, ...(fields.reason ? { reason: fields.reason } : {}),
-          ...(Object.keys(fields).some(key => key !== "reason") ? { variables: fields } : {}) }, idempotencyKey });
+        { method: "POST", json: { taskId: task.taskId, variables }, idempotencyKey });
     } catch (error) {
       if (error.code !== "task_already_completed") throw error;
       const flow = await json(executionPath(task.executionId));
