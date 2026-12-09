@@ -3,7 +3,7 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { buildBundle, buildEncounter, buildServiceRequest, readBundle, readServiceRequest } from "@junctura/health-contracts/fhir";
 import { AdmissionError, COLLECTION as ADMISSIONS, admissionKey } from "./admissions.mjs";
-import { validateLookup } from "./referrals.mjs";
+import { ReferralError, validateLookup } from "./referrals.mjs";
 import { HOSPITAL_A, HOSPITAL_B, HL7, entriesFor, ref, storedTextConcept } from "./fhir.mjs";
 
 const WORKFLOW = "junctura_chuyen_tuyen";
@@ -31,7 +31,7 @@ const readStoredTransfer = bundle => readBundle({
     : entry),
 }, "transfer-summary");
 
-export function createIntake({ junctura, appId, lookupReferral, now = () => new Date() }) {
+export function createIntake({ junctura, appId, peerAppId, lookupReferral, now = () => new Date() }) {
   const json = async (path, options) => (await junctura.request(path, options)).json();
   const executionPath = id => `/v1/workflows/executions/${encodeURIComponent(id)}`;
   let writes = Promise.resolve();
@@ -60,7 +60,8 @@ export function createIntake({ junctura, appId, lookupReferral, now = () => new 
   // Core returns an execution as { id, definitionId, status, input, dueAt }: completion variables are
   // never read back. Only this hospital's steps are listed, so a running task here is ours. Its input is
   // the clinic's original referral: when that names this hospital it is a direct referral, otherwise
-  // the case reached us as a transfer whose id lives only in the sender's transfer-summary.
+  // the case reached us as a transfer. Hospital A names a transfer admissionKey(A's appId, patient,
+  // "transfer:" + referral), so its id is recomputed here and matched exactly, never guessed by patient.
   async function waiting() {
     const tasksById = new Map();
     for (const task of await tasks()) tasksById.set(task.executionId, task);
@@ -72,30 +73,25 @@ export function createIntake({ junctura, appId, lookupReferral, now = () => new 
         const rootId = referralIdOf(flow?.input);
         const known = flow?.variables?.transferId;
         const direct = !known && flow?.input?.donViNhan === HOSPITAL_B;
-        return { task, flow, rootId, subject: flow?.input?.patientSubject ?? flow?.input?.dataSubject,
-          referralId: known ?? (direct ? rootId : undefined), transfer: !direct };
+        const subject = flow?.input?.patientSubject ?? flow?.input?.dataSubject;
+        const transferId = !direct && peerAppId && typeof subject === "string" && typeof rootId === "string"
+          ? admissionKey(peerAppId, subject, `transfer:${rootId}`) : undefined;
+        return { task, flow, rootId, subject, referralId: known ?? (direct ? rootId : transferId), transfer: !direct };
       })));
     }
     return result.filter(({ flow, rootId }) => flow?.status === "running" && typeof rootId === "string");
   }
-  // A transfer is matched by patient: the one case of this patient waiting here as a transfer whose
-  // original referral is not the code typed in. The caller must still prove the transfer-summary chain
-  // leads back to `rootId` before trusting it (see referrals.mjs `history`).
-  async function matching({ referralId, patientSubject }, patientId, rootHint) {
+  async function matching({ referralId, patientSubject }, patientId) {
     const own = (await waiting()).filter(row =>
       (!row.subject || row.subject === patientSubject) &&
       (!patientId || !row.flow.input.ma_benh_nhan || row.flow.input.ma_benh_nhan === patientId));
-    let matches = own.filter(row => row.referralId === referralId);
-    if (!matches.length) {
-      matches = own.filter(row => row.transfer && row.referralId === undefined && row.subject === patientSubject &&
-        row.rootId !== referralId && (!rootHint || row.rootId === rootHint));
-    }
+    const matches = own.filter(row => row.referralId === referralId);
     if (matches.length > 1) throw notFound();
     return matches[0];
   }
   async function find(result) {
     const [patient] = entriesFor(result.bundle, "Patient");
-    const match = await matching(result, patient.id, result.transferHistory?.[0]?.id);
+    const match = await matching(result, patient.id);
     if (!match) throw notFound();
     return match.task;
   }
@@ -150,6 +146,8 @@ export function createIntake({ junctura, appId, lookupReferral, now = () => new 
   return {
     transferContext: async input => transferContextOf(input).catch(error => {
       if (error?.code === "invalid_query" || error?.code === "not_found") return undefined;
+      // Keep the intake's own status and code: the lookup would otherwise report it as core_unavailable.
+      if (error instanceof AdmissionError) throw new ReferralError(error.status, error.code);
       throw error;
     }),
     receiveTask: async result => {
