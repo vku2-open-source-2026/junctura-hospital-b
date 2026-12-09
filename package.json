@@ -46,7 +46,7 @@
     "test:costs:live": "node scripts/check-costs-live.mjs"
   },
   "dependencies": {
-    "@junctura/health-contracts": "^3.0.0",
+    "@junctura/health-contracts": "^3.2.0",
     "@junctura/server-client": "^0.1.0"
   }
 }

@@ -149,7 +149,9 @@ export function ReferralDetails({ value }: { value: ReferralResult }) {
             <Badge>{value.bundle ? "Lượt khám nguồn" : "Phát hành"} {formatDateTime(item.issuedAt)}</Badge>
             <Badge tone={item.urgency === "routine" ? "neutral" : "warn"}>Mức khẩn: {urgency[item.urgency]}</Badge></div>
           <dl className="grid gap-3 sm:grid-cols-2">
-            {[["Phiếu", item.referralId], ["Nơi chuyển", facility(item.fromFacility)], ["Nơi nhận", facility(item.toFacility)],
+            {[["Người bệnh", [value.patient?.name, value.patient?.birthDate && `sinh ${value.patient.birthDate}`, value.patient?.gender && ({ male: "nam", female: "nữ" } as Record<string, string>)[value.patient.gender]].filter(Boolean).join(" · ")],
+              ["Bệnh lý đang theo dõi", value.chronicConditions?.map(c => c.since ? `${c.name} (từ ${c.since.slice(0, 4)})` : c.name).join("; ")],
+              ["Phiếu", item.referralId], ["Nơi chuyển", facility(item.fromFacility)], ["Nơi nhận", facility(item.toFacility)],
               ["Lý do chuyển", reason(item.reason)], ["Chẩn đoán sơ bộ", item.provisionalDiagnosis.name],
               ...(isTransfer ? [
                 ["Kết thúc lượt khám", source.find(resource => resource.resourceType === "Encounter")?.period?.end],
