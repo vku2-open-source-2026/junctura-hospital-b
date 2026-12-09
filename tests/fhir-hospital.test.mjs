@@ -6,7 +6,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import { getContract, validateValue } from "@junctura/health-contracts";
 import { buildMedicationDispense, validateResource } from "@junctura/health-contracts/fhir";
-import { createAdmissions, WORKFLOW_KEY } from "../server/admissions.mjs";
+import { admissionKey, createAdmissions, WORKFLOW_KEY } from "../server/admissions.mjs";
 import { createIntake } from "../server/intake.mjs";
 import { COLLECTION as PRESCRIPTIONS, createPrescriptions, loadPrescriptionCatalog } from "../server/prescriptions.mjs";
 import { HOSPITAL_A, HOSPITAL_B, entriesFor, ref, writeFhir } from "../server/fhir.mjs";
@@ -15,6 +15,9 @@ const example = slug => JSON.parse(readFileSync(new URL(
   `../node_modules/@junctura/health-contracts/examples/${slug}.json`, import.meta.url)));
 const subject = "22222222-2222-4222-8222-222222222222";
 const appId = "11111111-1111-4111-8111-111111111111";
+const peerAppId = "33333333-3333-4333-8333-333333333333";
+// Hospital A names a transfer this way (junctura-hospital server/intake.mjs).
+const transferIdOf = (rootId, patientSubject = subject) => admissionKey(peerAppId, patientSubject, `transfer:${rootId}`);
 const time = "2026-12-09T09:00:00.000Z";
 const now = () => new Date(time);
 const actor = { subject: "doctor", displayName: "Bác sĩ giả lập" };
@@ -126,9 +129,12 @@ test("nhận phiếu vào lượt khám FHIR, hoàn tất đúng task và giữ 
 });
 
 test("Bình chỉ được nhận sau khi đối chiếu và xác nhận được ghi vào quy trình", async () => {
-  const { input: { transferId }, output: transfer } = example("transfer-summary");
+  const { output: transfer } = example("transfer-summary");
+  const transferId = transferIdOf("CT-BINH-CHUYEN-TUYEN");
   const core = coreFixture();
   const request = entriesFor(transfer, "ServiceRequest")[0];
+  // Hospital A's transfer-summary carries the transfer under the id it issued.
+  request.id = transferId;
   const root = { ...request, id: "CT-BINH-CHUYEN-TUYEN", performer: [ref("Organization", HOSPITAL_A)] };
   delete root.basedOn;
   core.open("binh", HOSPITAL_A, "tiep-nhan-b", root);
@@ -142,7 +148,7 @@ test("Bình chỉ được nhận sau khi đối chiếu và xác nhận đượ
     ...input, receivedAt: time, bundle: transfer, allergies: clinicAllergies,
     referral: { fromFacility: HOSPITAL_A, toFacility: HOSPITAL_B, urgency: "routine" },
   });
-  const intake = createIntake({ junctura: core.sdk, appId, lookupReferral, now });
+  const intake = createIntake({ junctura: core.sdk, appId, peerAppId, lookupReferral, now });
   const admissions = createAdmissions({ junctura: core.sdk, appId, facility: "Bệnh viện B", lookupReferral, intake });
   const input = { patientSubject: subject, referralId: transferId, patientName: "Bình", birthYear: null, sex: "unknown", identityConfirmed: true };
   assert.equal((await intake.transferContext(input)).rootId, root.id);
@@ -156,8 +162,9 @@ test("Bình chỉ được nhận sau khi đối chiếu và xác nhận đượ
   assert.deepEqual(await intake.transferContext(input), { rootId: root.id, rootRequest: root, alreadyAccepted: true });
 });
 
-test("phiếu chuyển viện từ A được nhận theo người bệnh khi Core không trả variables", async () => {
-  const { input: { transferId }, output: transfer } = example("transfer-summary");
+test("phiếu chuyển viện từ A khớp đúng transferId khi Core không trả variables", async () => {
+  const { output: transfer } = example("transfer-summary");
+  const transferId = transferIdOf("CT-BINH-CHUYEN-TUYEN");
   const core = coreFixture();
   core.flows.clear();
   const root = { ...entriesFor(transfer, "ServiceRequest")[0], id: "CT-BINH-CHUYEN-TUYEN", performer: [ref("Organization", HOSPITAL_A)] };
@@ -165,16 +172,24 @@ test("phiếu chuyển viện từ A được nhận theo người bệnh khi Co
   // As on Core: the clinic input still names hospital A; A's completion variables are not readable.
   core.open("binh", HOSPITAL_A, "tiep-nhan-b", root);
   core.flows.get("binh").variables = { donViNhan: HOSPITAL_B, transferId };
-  const intake = createIntake({ junctura: core.sdk, appId, lookupReferral: async () => assert.fail("not called"), now });
+  // Older cases of the same patient still wait here (the demo reuses one patient): they must not be picked.
+  core.open("binh-cu", HOSPITAL_A, "tiep-nhan-b", { ...root, id: "CT-BINH-LAN-TRUOC" });
+  core.open("binh-cu-2", HOSPITAL_A, "tiep-nhan-b", { ...root, id: "CT-BINH-LAN-TRUOC-2" });
+  const intake = createIntake({ junctura: core.sdk, appId, peerAppId, lookupReferral: async () => assert.fail("not called"), now });
   const context = await intake.transferContext({ patientSubject: subject, referralId: transferId });
   assert.deepEqual(context, { rootId: root.id, rootRequest: root });
   // The clinic's own code is not this hospital's referral: it stays a direct lookup, refused later as wrong_destination.
   assert.equal(await intake.transferContext({ patientSubject: subject, referralId: root.id }), undefined);
   // Another patient never reaches this case.
   assert.equal(await intake.transferContext({ patientSubject: randomUUID(), referralId: transferId }), undefined);
-  // Two transfers waiting for one patient cannot be told apart by patient alone.
-  core.open("binh-2", HOSPITAL_A, "tiep-nhan-b", { ...root, id: "CT-BINH-LAN-HAI" });
-  await assert.rejects(intake.transferContext({ patientSubject: subject, referralId: transferId }), { status: 404, code: "referral_not_found" });
+  // The older case answers only to its own transferId.
+  assert.deepEqual(await intake.transferContext({ patientSubject: subject, referralId: transferIdOf("CT-BINH-LAN-TRUOC") }),
+    { rootId: "CT-BINH-LAN-TRUOC", rootRequest: { ...root, id: "CT-BINH-LAN-TRUOC" } });
+  // An id hospital A never issued for a waiting case is no transfer.
+  assert.equal(await intake.transferContext({ patientSubject: subject, referralId: transferIdOf("CT-KHAC") }), undefined);
+  // Without hospital A's app id no transfer can be recognised.
+  const blind = createIntake({ junctura: core.sdk, appId, lookupReferral: async () => assert.fail("not called"), now });
+  assert.equal(await blind.transferContext({ patientSubject: subject, referralId: transferId }), undefined);
 });
 
 test("trả lại cần lý do và chỉ tác động bước nhận của Bệnh viện B", async () => {

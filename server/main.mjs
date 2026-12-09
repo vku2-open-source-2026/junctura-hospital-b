@@ -38,7 +38,7 @@ try {
   // consent the patient gave to Hospital; records stay on the physician's delegated bearer.
   const capabilities = core.service ?? junctura;
   const lookupAllergies = createAllergyLookup({ junctura: capabilities, providerAppId: config.referralProviderAppId });
-  const intake = junctura && createIntake({ junctura, appId: config.appId, lookupReferral: (...args) => lookupReferral(...args) });
+  const intake = junctura && createIntake({ junctura, appId: config.appId, peerAppId: config.transferProviderAppId, lookupReferral: (...args) => lookupReferral(...args) });
   const lookupReferral = createReferralLookup({ junctura: capabilities, providerAppId: config.referralProviderAppId,
     transferProviderAppId: config.transferProviderAppId, transferContext: intake?.transferContext,
     localTransfer: intake?.summary, lookupAllergies });
