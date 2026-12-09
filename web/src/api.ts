@@ -35,6 +35,7 @@ interface ReferralResource {
 interface ReferralBundle { entry: { resource: ReferralResource }[] }
 export interface ReferralResult {
   patientSubject: string; referralId: string; executionId: string; receivedAt: string;
+  patient?: { name: string; birthDate: string; gender: string }; chronicConditions?: { name: string; since: string }[];
   referral: Referral; bundle?: ReferralBundle; allergies?: ReferralBundle;
   alreadyAccepted?: boolean;
   transferHistory?: { id: string; from: string; to: string; reason: string }[];

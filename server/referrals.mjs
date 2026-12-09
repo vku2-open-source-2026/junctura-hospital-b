@@ -123,7 +123,11 @@ export function createReferralLookup({ junctura, providerAppId, transferProvider
         : await fetchBundle("referral-summary", providerAppId, patientSubject, { referralId }, signal);
       const { request, patient } = readReferral(bundle, referralId);
       const [encounter] = entriesFor(bundle, "Encounter");
-      const [condition] = entriesFor(bundle, "Condition");
+      const conditions = entriesFor(bundle, "Condition");
+      const reasonId = request.reasonReference?.[0]?.reference?.replace(/^Condition\//, "");
+      const condition = conditions.find(item => item.id === reasonId) ?? conditions[0];
+      const chronicConditions = conditions.filter(item => item !== condition)
+        .map(item => ({ name: item.code?.text ?? "", since: item.onsetDateTime ?? "" }));
       if (context && (!request.basedOn?.length || organization(request.requester) !== HOSPITAL_A ||
         !request.performer?.some(item => organization(item) === HOSPITAL_B))) {
         throw new ReferralError(502, "invalid_referral_output");
@@ -145,8 +149,10 @@ export function createReferralLookup({ junctura, providerAppId, transferProvider
           urgency: ["stat", "asap"].includes(request.priority) ? "emergency" : request.priority ?? "routine",
           reason: reasonText(request),
           provisionalDiagnosis: { name: condition?.code?.text ?? "" },
-          treatmentGiven: "",
+          treatmentGiven: request.note?.map(item => item.text).filter(Boolean).join("; ") ?? "",
         },
+        patient: { name: patient.name?.[0]?.text ?? "", birthDate: patient.birthDate ?? "", gender: patient.gender ?? "" },
+        chronicConditions,
       };
     } catch (error) {
       if (error instanceof ReferralError || isCoreError(error)) throw error;
