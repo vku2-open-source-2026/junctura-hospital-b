@@ -1,0 +1,35 @@
+# SPDX-FileCopyrightText: 2026 Junctura Contributors
+# SPDX-License-Identifier: Apache-2.0
+
+# Runs Bệnh viện B in a container next to a Junctura DX-OS that is already running on this machine
+# (junctura-dxos: `npm run local:up`) and a junctura-health checkout that has run `npm run demo:setup`.
+#
+#   docker compose up --build
+#
+# Then open http://localhost:5186. See the README for what this setup does not include.
+name: junctura-hospital-b
+services:
+  hospital-b:
+    build: .
+    image: junctura-hospital-b:local
+    init: true
+    ports:
+      - "127.0.0.1:${HOSPITAL_B_PORT:-5186}:5186"
+    env_file:
+      # Local overrides only; the Health demo credentials are read from the mounted checkout.
+      - path: ${HOSPITAL_B_ENV_FILE:-.env}
+        required: false
+    environment:
+      HOSPITAL_B_HOST: 0.0.0.0
+      HOSPITAL_B_PORT: "5186"
+      JUNCTURA_HEALTH_DIR: /junctura-health
+      # The browser reaches Junctura at localhost:8080, but inside the container "localhost" is the
+      # container itself. These two addresses point at the host instead.
+      JUNCTURA_URL: ${JUNCTURA_URL_INTERNAL:-http://host.docker.internal:8080}
+      JUNCTURA_ISSUER_INTERNAL: ${JUNCTURA_ISSUER_INTERNAL:-http://host.docker.internal:8080/identity/realms/junctura}
+    volumes:
+      # Demo credentials and seed data, read only. Every record lives on Junctura DX-OS.
+      - ${JUNCTURA_HEALTH_DIR:-../junctura-health}:/junctura-health:ro
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    restart: unless-stopped
